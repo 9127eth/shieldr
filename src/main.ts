@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { inject } from '@vercel/analytics';
+import { BootScene } from './scenes/BootScene';
 import { MenuScene } from './scenes/MenuScene';
 import { GameScene } from './scenes/GameScene';
 import { GameOverScene } from './scenes/GameOverScene';
@@ -12,12 +13,12 @@ const game = new Phaser.Game({
   parent: 'game-container',
   width: window.innerWidth,
   height: window.innerHeight,
-  backgroundColor: '#0a0a1a',
+  transparent: true, // The optional WebGL world sits behind this canvas.
   scale: {
     mode: Phaser.Scale.RESIZE,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [MenuScene, GameScene, GameOverScene],
+  scene: [BootScene, MenuScene, GameScene, GameOverScene],
 });
 
 // Username modal logic

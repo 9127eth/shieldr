@@ -1,11 +1,20 @@
 import Phaser from 'phaser';
 import { StorageManager } from '../storage';
 import { AudioManager } from '../audio';
+import { OrbitalArt } from '../art/OrbitalArt';
+import { SKINS, selectSkin } from '../art/skins';
+import { enterClassic, enterOrbit, viewError } from '../art/view';
+import { menuLayout } from '../art/orbital/layout';
+import { cubeIcon, orbitalButton, wordmark } from '../art/orbital/MenuArt';
 
 export class MenuScene extends Phaser.Scene {
+  private art!: OrbitalArt;
+  private planetSprite!: Phaser.GameObjects.Image;
+  private skinControls!: Phaser.GameObjects.Container;
   private cx = 0;
   private cy = 0;
-  private planetAngle = 0;
+  private logo?: Phaser.GameObjects.Graphics;
+  private loadingView = false;
   private planetGfx!: Phaser.GameObjects.Graphics;
   private starField: { x: number; y: number; s: number; a: number; speed: number; twinkle: number }[] = [];
   private starFieldW = 0;
@@ -41,13 +50,16 @@ export class MenuScene extends Phaser.Scene {
   }
 
   create() {
+    this.showingLB = false;
+    this.showingAbout = false;
     this.cx = this.scale.width / 2;
     this.cy = this.scale.height / 2;
     this.audio = AudioManager.getInstance();
     this.audio.enabled = StorageManager.getVolume();
-    this.isMobile = !this.sys.game.device.os.desktop;
-
-    this.generateStars();
+    this.art = new OrbitalArt(this);
+    this.isMobile = !this.sys.game.device.os.desktop || (!!this.art.view && (this.scale.width<844 || this.scale.height<780));
+    this.planetSprite = this.art.image(this.cx, this.cy - 250, 'planet', 180, 1);
+    if (!this.art.view) this.generateStars();
     this.planetGfx = this.add.graphics();
 
     this.titleText = this.add.text(this.cx, this.cy - 140, 'SHIELDR', {
@@ -57,8 +69,11 @@ export class MenuScene extends Phaser.Scene {
       color: '#ffffff',
     } as any).setOrigin(0.5).setDepth(10);
     this.titleText.setLetterSpacing?.(4);
+    this.titleText.setVisible(!this.art.view);
+    this.logo = this.art.view ? wordmark(this) : undefined;
+    this.titleText.setScale(Math.min(1, (this.scale.width - 32) / this.titleText.width));
 
-    this.subtitleText = this.add.text(this.cx, this.cy - 82, 'PROTECT YOUR PLANET', {
+    this.subtitleText = this.add.text(this.cx, this.cy - 82, this.art.view ? 'ORBITAL DEFENSE' : this.art.skin.theme, {
       fontSize: '14px',
       fontFamily: '"Segoe UI", system-ui, sans-serif',
       color: '#6a8aa8',
@@ -72,11 +87,13 @@ export class MenuScene extends Phaser.Scene {
     const firstBtnY = this.cy - 20;
 
     this.menuButtons.push(this.createBoxButton(this.cx, firstBtnY, btnW, btnH, '▶  COMPETITIVE', 0x4aa4ff, () => {
+      if (this.loadingView) return;
       this.audio.playClick();
       this.scene.start('GameScene', { mode: 'competitive' });
     }));
 
     this.menuButtons.push(this.createBoxButton(this.cx, firstBtnY + (btnH + btnGap), btnW, btnH, '◎  PRACTICE', 0x4aa4ff, () => {
+      if (this.loadingView) return;
       this.audio.playClick();
       this.scene.start('GameScene', { mode: 'practice' });
     }));
@@ -106,7 +123,7 @@ export class MenuScene extends Phaser.Scene {
       if (this.audio.enabled) this.audio.playClick();
     });
     this.volText.on('pointerover', () => this.volText.setColor('#aabbcc'));
-    this.volText.on('pointerout', () => this.volText.setColor('#556677'));
+    this.volText.on('pointerout', () => this.volText.setColor(this.art.view ? '#bbd7e9' : '#556677'));
 
     const currentName = StorageManager.getGuardianName();
     this.nameText = this.add.text(this.cx, footerY + 22, `✎  ${currentName}`, {
@@ -120,10 +137,12 @@ export class MenuScene extends Phaser.Scene {
       this.promptNameChange();
     });
     this.nameText.on('pointerover', () => this.nameText.setColor('#aabbcc'));
-    this.nameText.on('pointerout', () => this.nameText.setColor('#556677'));
+    this.nameText.on('pointerout', () => this.nameText.setColor(this.art.view ? '#bbd7e9' : '#556677'));
 
+    this.createSkinSelector();
     this.buildLeaderboard();
     this.buildAbout();
+    this.repositionUI();
 
     this.input.on('wheel', (_p: any, _gos: any, _dx: number, dy: number) => {
       if (this.showingAbout) {
@@ -145,19 +164,94 @@ export class MenuScene extends Phaser.Scene {
       this.input.on('pointerup', () => { aboutDragY = null; });
     }
 
-    this.scale.on('resize', (gs: Phaser.Structs.Size) => {
+    const onResize = (gs: Phaser.Structs.Size) => {
       this.cx = gs.width / 2;
       this.cy = gs.height / 2;
       this.repositionUI();
+    };
+    this.scale.on('resize', onResize);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', onResize));
+  }
+
+  private createSkinSelector() {
+    this.skinControls = this.add.container().setDepth(10);
+    const controls = this.skinControls;
+    const active = !!this.art.view;
+    const fontFamily = 'system-ui, sans-serif';
+    const caption = this.add.text(-66, -25, 'CLASSIC', {fontFamily, fontSize:'10px',color:'#a4bed2'})
+      .setOrigin(.5).setLetterSpacing(2).setResolution(2);
+    const enhanced = this.add.text(110,-25,'3D VIEW', {fontFamily,fontSize:'10px',color:'#70e9fb'})
+      .setOrigin(.5).setLetterSpacing(2).setResolution(2);
+    const message = this.add.text(0,40,viewError,{fontFamily,fontSize:'12px',color:'#ffca8f'}).setOrigin(.5).setResolution(2);
+    controls.add([caption,enhanced,message]);
+
+    const addChoice = (x: number, w: number, label: string, selected: boolean, is3D: boolean, cb: () => void) => {
+      const bg = this.add.graphics().setPosition(x,4);
+      const text = this.add.text(x+(is3D ? 11 : 0),4,label,{
+        fontFamily, fontSize:'12px', fontStyle:'bold', color:selected ? '#e9fcff' : '#a1bacd',
+      }).setOrigin(.5).setResolution(2);
+      const draw = (hover: boolean) => {
+        bg.clear().fillStyle(selected ? 0x164456 : hover ? 0x16374c : 0x091624,.94);
+        bg.fillRoundedRect(-w/2,-19,w,38,5);
+        bg.lineStyle(1,selected || hover || is3D ? 0x65e7ff : 0x416581,selected || hover ? 1 : .62);
+        bg.strokeRoundedRect(-w/2,-19,w,38,5);
+        if (is3D) cubeIcon(bg,-w/2+20,0,0x67edff);
+        text.setColor(selected || hover ? '#e9fcff' : is3D ? '#70edff' : '#abc1d2');
+      };
+      draw(false);
+      const hit = this.add.rectangle(x,4,w,38,0,0).setInteractive({useHandCursor:true});
+      hit.on('pointerover',()=>draw(true)).on('pointerout',()=>draw(false));
+      // A player can explicitly save the current Classic style after a 3D fallback.
+      hit.on('pointerdown',()=>{ if (!this.loadingView && (!selected || viewError)) cb(); });
+      controls.add([bg,text,hit]);
+    };
+    SKINS.forEach((skin,i) => {
+      addChoice(i ? 2 : -109, i ? 78 : 128, skin.label, !active && this.art.skin.id===skin.id, false, () => {
+        if (selectSkin(skin.id)) {
+          enterClassic();
+          this.scene.restart();
+        }
+      });
+    });
+    addChoice(112,122,'ORBITAL 3D',active,true,async () => {
+      this.loadingView = true;
+      message.setText('');
+      enhanced.setText('LOADING…');
+      const ready = await enterOrbit();
+      this.loadingView = false;
+      if (ready) this.scene.restart();
+      else {
+        enhanced.setText('3D VIEW');
+        message.setText(viewError);
+      }
     });
   }
 
+  private repositionOrbitalMenu() {
+    const { x, y, scale, portrait } = menuLayout(this.scale.width, this.scale.height);
+    this.logo!.setPosition(x-172*scale,y-248*scale).setScale(scale*(portrait ? .814 : 1));
+    this.subtitleText.setPosition(portrait ? x : x-170*scale,y-159*scale).setOrigin(portrait ? .5 : 0,.5)
+      .setColor('#81eaff').setScale(scale).setResolution(2);
+    this.menuButtons.forEach((btn,i) => btn.setPosition(x,y+(-93+i*66)*scale).setScale(scale));
+    this.volText.setPosition(x-171*scale,y+161*scale).setOrigin(0,.5).setScale(scale).setResolution(2).setColor('#bbd7e9');
+    this.nameText.setPosition(x+171*scale,y+161*scale).setOrigin(1,.5).setScale(scale).setResolution(2).setColor('#bbd7e9');
+    this.skinControls.setPosition(x,y+241*scale).setScale(scale);
+  }
+
   private repositionUI() {
+    this.leaderboardContainer.setPosition(this.cx, this.cy);
+    this.aboutContainer.setPosition(this.cx, this.cy);
+    this.updateAboutMask();
+    if (this.art.view) {
+      this.repositionOrbitalMenu();
+      return;
+    }
     const btnH = 44;
     const btnGap = 12;
     const firstBtnY = this.cy - 20;
 
     this.titleText.setPosition(this.cx, this.cy - 140);
+    this.titleText.setScale(Math.min(1, (this.scale.width - 32) / this.titleText.width));
     this.subtitleText.setPosition(this.cx, this.cy - 82);
 
     this.menuButtons.forEach((btn, i) => {
@@ -167,11 +261,22 @@ export class MenuScene extends Phaser.Scene {
     const footerY = firstBtnY + (btnH + btnGap) * 3 + btnH / 2 + 28;
     this.volText.setPosition(this.cx, footerY);
     this.nameText.setPosition(this.cx, footerY + 22);
-
-    this.leaderboardContainer.setPosition(this.cx, this.cy);
-    this.aboutContainer.setPosition(this.cx, this.cy);
-
-    this.updateAboutMask();
+    const scale = Math.min(1,(this.scale.width-24)/346);
+    this.skinControls.setPosition(this.cx, footerY + 74).setScale(scale);
+    if (this.scale.height < 650) {
+      const compact = Math.min(1, this.scale.height / 520);
+      const y = this.cy - 82*compact;
+      this.titleText.setY(this.cy-196*compact).setScale(Math.min(compact, (this.scale.width-32)/this.titleText.width));
+      this.subtitleText.setY(this.cy-141*compact).setScale(compact);
+      this.menuButtons.forEach((btn,i) => btn.setY(y+i*56*compact).setScale(compact));
+      this.volText.setY(this.cy+136*compact);
+      this.nameText.setY(this.cy+157*compact);
+      this.skinControls.setY(this.cy+211*compact).setScale(Math.min(scale,compact));
+    } else {
+      this.subtitleText.setScale(1);
+      this.menuButtons.forEach(btn => btn.setScale(1));
+    }
+    this.planetSprite.setVisible(this.scale.height>=650);
   }
 
   private updateAboutMask() {
@@ -195,7 +300,9 @@ export class MenuScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number) {
-    this.planetAngle += delta * 0.0003;
+    this.art.clock = time;
+    if (this.art.view) return;
+    this.planetSprite.setPosition(this.cx, this.cy - 250);
     this.updateStars(delta);
     this.drawBackground(time);
   }
@@ -271,161 +378,10 @@ export class MenuScene extends Phaser.Scene {
       g.fillCircle(s.x, s.y, s.s);
     }
 
-    const px = this.cx;
-    const py = this.cy - 340;
-    const R = 50;
-    const ang = this.planetAngle;
-    const tilt = 0.34;
-
-    g.fillStyle(0x2a4a88, 0.04); g.fillCircle(px, py, R + 44);
-    g.fillStyle(0x3d6dbf, 0.06); g.fillCircle(px, py, R + 28);
-    g.fillStyle(0x5a8ed8, 0.10); g.fillCircle(px, py, R + 14);
-    g.fillStyle(0x7fb0ee, 0.18); g.fillCircle(px, py, R + 5);
-
-    this.drawMenuRings(g, px, py, R, ang, tilt, 'back');
-
-    g.fillStyle(0x081533, 1);         g.fillCircle(px, py, R);
-    g.fillStyle(0x13306e, 1);         g.fillCircle(px - 2, py - 3, R - 1);
-    g.fillStyle(0x2553a8, 1);         g.fillCircle(px - 4, py - 5, R - 4);
-    g.fillStyle(0x3b74d0, 0.85);      g.fillCircle(px - 7, py - 8, R - 9);
-
-    this.drawMenuContinents(g, px, py, R, ang);
-    this.drawMenuClouds(g, px, py, R, ang * 1.35 + 0.7);
-
-    g.fillStyle(0xdfe9ff, 0.45); g.fillEllipse(px - 3, py - R + 5, R * 0.95, 6);
-    g.fillStyle(0xdfe9ff, 0.28); g.fillEllipse(px - 2, py + R - 5, R * 0.8, 5);
-
-    g.fillStyle(0x9ec9ff, 0.22); g.fillCircle(px - 11, py - 12, R * 0.55);
-    g.fillStyle(0xd6e4ff, 0.18); g.fillCircle(px - 15, py - 15, R * 0.28);
-
-    g.fillStyle(0x000010, 0.30); g.fillCircle(px + 7, py + 6, R - 2);
-    g.fillStyle(0x000008, 0.25); g.fillCircle(px + 11, py + 9, R - 5);
-
-    g.lineStyle(1.5, 0x03081a, 0.85); g.strokeCircle(px, py, R);
-    g.lineStyle(1,   0x88b8ff, 0.30); g.strokeCircle(px, py, R - 1);
-
-    this.drawMenuRings(g, px, py, R, ang, tilt, 'front');
-  }
-
-  private drawMenuContinents(g: Phaser.GameObjects.Graphics, cx: number, cy: number, R: number, ang: number) {
-    const continents: [number, number, number, number][] = [
-      [0.0, -0.30, 11, 0],
-      [0.8,  0.20,  9, 1],
-      [1.6, -0.10, 10, 0],
-      [2.5,  0.45,  7, 1],
-      [3.3, -0.40, 12, 0],
-      [4.2,  0.10,  8, 1],
-      [5.1,  0.35,  9, 0],
-      [5.8, -0.25,  7, 1],
-    ];
-    const base = [0x2f6b3f, 0x3a7a4a];
-    const hi   = [0x5a9a6a, 0x6aaa7a];
-    for (const [lon, lat, size, v] of continents) {
-      const phi = lon + ang;
-      const cosP = Math.cos(phi);
-      if (cosP <= 0.02) continue;
-      const sinP = Math.sin(phi);
-      const cosLat = Math.cos(lat);
-      const px = cx + R * sinP * cosLat;
-      const py = cy + R * Math.sin(lat);
-      const sz = size * cosP;
-      const alpha = 0.6 * cosP;
-      g.fillStyle(base[v], alpha);
-      g.fillCircle(px, py, sz);
-      g.fillStyle(hi[v], alpha * 0.55);
-      g.fillCircle(px - sz * 0.25, py - sz * 0.25, sz * 0.5);
-    }
-  }
-
-  private drawMenuClouds(g: Phaser.GameObjects.Graphics, cx: number, cy: number, R: number, ang: number) {
-    const clouds: [number, number, number][] = [
-      [0.5,  0.05, 15],
-      [1.9, -0.35, 11],
-      [3.1,  0.30, 13],
-      [4.3, -0.15, 10],
-      [5.5,  0.25, 12],
-    ];
-    for (const [lon, lat, size] of clouds) {
-      const phi = lon + ang;
-      const cosP = Math.cos(phi);
-      if (cosP <= 0.08) continue;
-      const sinP = Math.sin(phi);
-      const px = cx + R * sinP * Math.cos(lat);
-      const py = cy + R * Math.sin(lat);
-      const a = 0.2 * cosP;
-      g.fillStyle(0xffffff, a);
-      g.fillEllipse(px, py, size * cosP, size * 0.45 * cosP);
-      g.fillStyle(0xffffff, a * 0.6);
-      g.fillEllipse(px + size * 0.2, py + size * 0.1, size * 0.55 * cosP, size * 0.28 * cosP);
-    }
-  }
-
-  private drawMenuRings(
-    g: Phaser.GameObjects.Graphics,
-    cx: number, cy: number, R: number,
-    ang: number, tilt: number,
-    side: 'back' | 'front',
-  ) {
-    const bands: { r: number; w: number; color: number; alpha: number }[] = [
-      { r: R * 1.55, w: 4,  color: 0x4d6a94, alpha: 0.20 },
-      { r: R * 1.78, w: 9,  color: 0x95b5d8, alpha: 0.34 },
-      { r: R * 2.02, w: 2,  color: 0x1a2540, alpha: 0.28 },
-      { r: R * 2.25, w: 11, color: 0xb8d2ef, alpha: 0.38 },
-      { r: R * 2.58, w: 6,  color: 0x9cbbe0, alpha: 0.24 },
-      { r: R * 2.95, w: 3,  color: 0x6b89b8, alpha: 0.14 },
-    ];
-
-    const [a0, a1] = side === 'back' ? [Math.PI, Math.PI * 2] : [0, Math.PI];
-    const steps = 56;
-
-    for (const b of bands) {
-      const rx = b.r;
-      const ry = b.r * tilt;
-      g.lineStyle(b.w, b.color, b.alpha);
-      let drawing = false;
-      for (let i = 0; i <= steps; i++) {
-        const t = a0 + (a1 - a0) * (i / steps);
-        const x = cx + rx * Math.cos(t);
-        const y = cy + ry * Math.sin(t);
-        if (side === 'back') {
-          const dx = x - cx, dy = y - cy;
-          if (dx * dx + dy * dy < (R + 0.5) * (R + 0.5)) {
-            if (drawing) { g.strokePath(); drawing = false; }
-            continue;
-          }
-        }
-        if (!drawing) { g.beginPath(); g.moveTo(x, y); drawing = true; }
-        else g.lineTo(x, y);
-      }
-      if (drawing) g.strokePath();
-    }
-
-    const N = 34;
-    for (let i = 0; i < N; i++) {
-      const bandIdx = i % bands.length;
-      if (bandIdx === 2) continue;
-      const band = bands[bandIdx];
-      const baseAng = (i * 0.618034) * Math.PI * 2;
-      const speedFactor = 2.2 - (band.r / R - 1.5) * 0.45;
-      const theta = baseAng + ang * speedFactor;
-      const jitter = ((i * 53) % 7) - 3;
-      const r = band.r + jitter;
-      const x = cx + r * Math.cos(theta);
-      const y = cy + r * tilt * Math.sin(theta);
-      const isFront = Math.sin(theta) > 0;
-      if ((side === 'front') !== isFront) continue;
-      if (side === 'back') {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy < R * R) continue;
-      }
-      const sz = 0.9 + (i % 3) * 0.35;
-      const br = side === 'front' ? 0.75 : 0.45;
-      g.fillStyle(0xeaf2ff, br);
-      g.fillCircle(x, y, sz);
-    }
   }
 
   private createBoxButton(x: number, y: number, w: number, h: number, label: string, accent: number, cb: () => void): Phaser.GameObjects.Container {
+    if (this.art.view) return orbitalButton(this, label.slice(3), this.menuButtons.length, cb);
     const container = this.add.container(x, y).setDepth(10);
     const gfx = this.add.graphics();
 

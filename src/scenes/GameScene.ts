@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 import { StorageManager, createRunStats, getTitleForWave, type RunStats } from '../storage';
 import { AudioManager } from '../audio';
+import { OrbitalArt } from '../art/OrbitalArt';
+import { PLANET_R } from '../world';
 
 /* ===== TYPE DEFINITIONS ===== */
 
@@ -90,7 +92,10 @@ type GameState = 'playing' | 'waveClear' | 'paused' | 'gameOver';
 
 /* ===== CONSTANTS ===== */
 
-const PLANET_R = 38;
+// Shared world sizing for all views; these values also drive collision geometry.
+const REGULAR_ENEMY_SCALE = 1.5;
+const BOSS_SCALE = 1.3;
+const PICKUP_SCALE = 1.2;
 const BASE_FIELD_LEN = 120;
 const BASE_FIELD_DUR = 5000;
 const FIELD_COLLISION_R = 10;
@@ -196,6 +201,9 @@ export class GameScene extends Phaser.Scene {
   private previousTitle = '';
 
   // Graphics handles
+  private art!: OrbitalArt;
+  private planetSprite!: Phaser.GameObjects.Image;
+  private queueIcons: Phaser.GameObjects.Image[] = [];
   private planetGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
   private bgGfx!: Phaser.GameObjects.Graphics;
@@ -280,7 +288,8 @@ export class GameScene extends Phaser.Scene {
     this.audio = AudioManager.getInstance();
     this.isMobile = !this.sys.game.device.os.desktop;
 
-    this.generateStars();
+    this.art = new OrbitalArt(this);
+    if (!this.art.view) this.generateStars();
 
     if (!this.textures.exists('particle')) {
       const ptex = this.make.graphics({ x: 0, y: 0 });
@@ -293,10 +302,13 @@ export class GameScene extends Phaser.Scene {
     this.bgGfx = this.add.graphics().setDepth(0);
     this.planetGfx = this.add.graphics().setDepth(1);
     this.hudGfx = this.add.graphics().setDepth(90);
+    this.planetSprite = this.art.image(this.cx, this.cy, 'planet', PLANET_R * 2.75, 1);
+    this.queueIcons = [0, 1].map(() => this.art.image(0, 0, 'itemOrb', 29, 91).setVisible(false));
 
     this.createHUD();
     this.createPauseOverlay();
     this.createLeaderboardPanel();
+    if (this.art.view) this.layoutOverlays();
 
     if (!StorageManager.hasSeenIntro() || this.mode === 'practice') {
       const msg = this.mode === 'practice'
@@ -305,17 +317,28 @@ export class GameScene extends Phaser.Scene {
       this.tooltip = this.add.text(this.cx, this.cy + PLANET_R + 60, msg, {
         fontSize: '16px', fontFamily: '"Segoe UI", system-ui, sans-serif', color: '#667799',
       }).setOrigin(0.5).setDepth(50);
+      if (this.art.view) this.tooltip.setColor('#9fbfd5').setFontSize(14).setAlign('center')
+        .setWordWrapWidth(this.scale.width-40).setResolution(2);
     }
 
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onPointerDown(p));
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer, hits: Phaser.GameObjects.GameObject[]) => {
+      if (this.art.view && hits.length) return; // A UI click (including Resume) never places a shield.
+      this.onPointerDown(p);
+    });
     this.input.keyboard!.on('keydown-ESC', () => this.togglePause());
     this.input.keyboard!.on('keydown-SPACE', () => this.clearAllFields());
 
-    this.scale.on('resize', (gs: Phaser.Structs.Size) => {
+    const onResize = (gs: Phaser.Structs.Size) => {
       this.cx = gs.width / 2;
       this.cy = gs.height / 2;
       this.repositionPracticePanel();
-    });
+      if (this.art.view) {
+        this.tooltip?.setPosition(this.cx,this.cy+PLANET_R+60).setWordWrapWidth(gs.width-40);
+        this.layoutOverlays();
+      }
+    };
+    this.scale.on('resize', onResize);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', onResize));
 
     this.startNextWave();
 
@@ -326,13 +349,16 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number) {
-    this.drawBackground();
+    if (!this.art.view) this.drawBackground();
     this.planetAngle += delta * 0.0004;
     this.drawPlanet();
+    if (this.art.view) this.drawAim();
 
+    if (this.state === 'gameOver' && this.art.view) this.art.clock += delta;
     if (this.state === 'paused' || this.state === 'gameOver') return;
 
     this.gameTime += delta;
+    this.art.clock = this.gameTime;
 
     if (this.state === 'playing') {
       this.updateActiveEffects(delta);
@@ -380,7 +406,7 @@ export class GameScene extends Phaser.Scene {
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const o = this.orbs[i];
       const d = Phaser.Math.Distance.Between(p.x, p.y, o.x, o.y);
-      if (d < o.size + 20) {
+      if (d < o.size * o.gfx.scaleX + 20) {
         this.collectOrb(o, i);
         return;
       }
@@ -388,8 +414,8 @@ export class GameScene extends Phaser.Scene {
 
     // Check item box click
     if (this.itemBox) {
-      const d = Phaser.Math.Distance.Between(p.x, p.y, this.itemBox.x, this.itemBox.y);
-      if (d < 28) {
+      const d = Phaser.Math.Distance.Between(p.x, p.y, this.itemBox.gfx.x, this.itemBox.gfx.y);
+      if (d < 28 * PICKUP_SCALE * this.itemBox.gfx.scaleX) {
         this.collectItemBox();
         return;
       }
@@ -504,7 +530,11 @@ export class GameScene extends Phaser.Scene {
         ? 0.7 + Math.sin(this.gameTime * 0.02 * ff.decayMultiplier) * 0.3
         : 1;
 
+      this.art.bind(ff.gfx, 'shield', Math.hypot(ff.x2 - ff.x1, ff.y2 - ff.y1) + 8,
+        alpha * interferenceFlicker, 17 + this.widthStacks * 4, ff.mx, ff.my,
+        Math.atan2(ff.y2 - ff.y1, ff.x2 - ff.x1)).setTint(ff.killCount >= OVERCHARGE_KILL_THRESHOLD ? 0xffcc88 : 0xffffff);
       ff.gfx.clear();
+      if (this.art.view) continue;
       ff.gfx.lineStyle(thick + 6, glowColor, glowAlpha * interferenceFlicker);
       ff.gfx.lineBetween(ff.x1, ff.y1, ff.x2, ff.y2);
       ff.gfx.lineStyle(thick, 0x88ddff, alpha * interferenceFlicker);
@@ -652,6 +682,7 @@ export class GameScene extends Phaser.Scene {
         break;
     }
 
+    size *= type === 'carrier' || type === 'siege' ? BOSS_SCALE : REGULAR_ENEMY_SCALE;
     const gfx = this.add.graphics().setDepth(3);
     this.drawEnemyShape(gfx, type, size, 1);
 
@@ -697,91 +728,7 @@ export class GameScene extends Phaser.Scene {
 
   private drawEnemyShape(g: Phaser.GameObjects.Graphics, type: EnemyType, size: number, alpha: number) {
     g.clear();
-    switch (type) {
-      case 'drone':
-      case 'miniDrone': {
-        const c = type === 'miniDrone' ? 0x88ffaa : 0x44ff88;
-        g.fillStyle(c, 0.2 * alpha); g.fillCircle(0, 0, size + 4);
-        g.fillStyle(c, alpha);
-        g.beginPath(); g.moveTo(size, 0); g.lineTo(-size * 0.7, -size * 0.7);
-        g.lineTo(-size * 0.3, 0); g.lineTo(-size * 0.7, size * 0.7);
-        g.closePath(); g.fillPath();
-        break;
-      }
-      case 'rocket':
-        g.fillStyle(0xff6644, 0.15 * alpha); g.fillCircle(0, 0, size + 5);
-        g.fillStyle(0xff6644, alpha);
-        g.beginPath(); g.moveTo(size, 0); g.lineTo(-size * 0.6, -size * 0.6);
-        g.lineTo(-size * 0.3, 0); g.lineTo(-size * 0.6, size * 0.6);
-        g.closePath(); g.fillPath();
-        g.fillStyle(0xffaa44, 0.6 * alpha); g.fillCircle(-size * 0.2, 0, size * 0.35);
-        break;
-      case 'shooter':
-        g.fillStyle(0xaa44ff, 0.15 * alpha); g.fillCircle(0, 0, size + 4);
-        g.fillStyle(0xaa44ff, alpha);
-        g.beginPath(); g.moveTo(size, 0); g.lineTo(0, -size * 0.7);
-        g.lineTo(-size, 0); g.lineTo(0, size * 0.7);
-        g.closePath(); g.fillPath();
-        break;
-      case 'splitter':
-        g.fillStyle(0x44ff44, 0.15 * alpha); g.fillCircle(0, 0, size + 5);
-        g.fillStyle(0x44ff44, alpha);
-        for (let i = 0; i < 6; i++) {
-          const a = (Math.PI * 2 / 6) * i - Math.PI / 2;
-          const px = Math.cos(a) * size;
-          const py = Math.sin(a) * size;
-          if (i === 0) g.beginPath(), g.moveTo(px, py);
-          else g.lineTo(px, py);
-        }
-        g.closePath(); g.fillPath();
-        break;
-      case 'phaser': {
-        const c = 0x44ffff;
-        g.fillStyle(c, 0.15 * alpha); g.fillCircle(0, 0, size + 4);
-        g.fillStyle(c, alpha);
-        for (let i = 0; i < 8; i++) {
-          const a = (Math.PI * 2 / 8) * i - Math.PI / 8;
-          const px = Math.cos(a) * size;
-          const py = Math.sin(a) * size;
-          if (i === 0) g.beginPath(), g.moveTo(px, py);
-          else g.lineTo(px, py);
-        }
-        g.closePath(); g.fillPath();
-        break;
-      }
-      case 'shieldBreaker':
-        g.lineStyle(3, 0xff4444, 0.8 * alpha); g.strokeCircle(0, 0, size + 4);
-        g.fillStyle(0xff2222, 0.5 * alpha); g.fillCircle(0, 0, size * 0.4);
-        g.fillStyle(0xff4444, alpha);
-        g.beginPath(); g.moveTo(size * 1.2, 0); g.lineTo(-size * 0.5, -size * 0.8);
-        g.lineTo(-size * 0.2, 0); g.lineTo(-size * 0.5, size * 0.8);
-        g.closePath(); g.fillPath();
-        break;
-      case 'carrier':
-        g.fillStyle(0xff8833, 0.1 * alpha); g.fillCircle(0, 0, size + 8);
-        g.fillStyle(0xff8833, alpha);
-        g.beginPath(); g.moveTo(size, 0); g.lineTo(0, -size * 0.6);
-        g.lineTo(-size, 0); g.lineTo(0, size * 0.6);
-        g.closePath(); g.fillPath();
-        g.fillStyle(0xffaa55, 0.6 * alpha);
-        g.fillRect(-size * 0.3, -size * 0.15, size * 0.15, size * 0.3);
-        g.fillRect(-size * 0.1, -size * 0.15, size * 0.15, size * 0.3);
-        break;
-      case 'siege':
-        g.fillStyle(0x44ddcc, 0.15 * alpha); g.fillCircle(0, 0, size + 5);
-        g.fillStyle(0x44ddcc, alpha);
-        g.beginPath();
-        for (let i = 0; i < 12; i++) {
-          const a = (Math.PI * 2 / 12) * i;
-          const r = i % 2 === 0 ? size : size * 0.6;
-          const px = Math.cos(a) * r;
-          const py = Math.sin(a) * r;
-          if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
-        }
-        g.closePath(); g.fillPath();
-        g.fillStyle(0x88ffee, 0.7 * alpha); g.fillCircle(size * 0.3, 0, 3);
-        break;
-    }
+    this.art.ship(g, type, size, alpha);
   }
 
   private updateEnemies(delta: number) {
@@ -790,6 +737,7 @@ export class GameScene extends Phaser.Scene {
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
+      this.art.setThrust(e.gfx, !e.stopped && e.carrierStaggerTimer <= 0 && this.timeFreezeTimer <= 0);
 
       // Phaser flicker logic
       if (e.type === 'phaser') {
@@ -1019,11 +967,7 @@ export class GameScene extends Phaser.Scene {
     const ang = Phaser.Math.Angle.Between(e.x, e.y, this.cx, this.cy);
     const speed = 180;
     const gfx = this.add.graphics().setDepth(4);
-    gfx.fillStyle(0xff44aa);
-    gfx.fillCircle(0, 0, 4);
-    gfx.fillStyle(0xff44aa, 0.3);
-    gfx.fillCircle(0, 0, 7);
-
+    this.art.projectile(gfx, false);
     this.projectiles.push({
       gfx, x: e.x, y: e.y,
       vx: Math.cos(ang) * speed,
@@ -1040,10 +984,7 @@ export class GameScene extends Phaser.Scene {
       const ang = baseAng + b * spread;
       const speed = 160;
       const gfx = this.add.graphics().setDepth(4);
-      gfx.fillStyle(0x44ddcc);
-      gfx.fillCircle(0, 0, 4);
-      gfx.fillStyle(0x44ddcc, 0.3);
-      gfx.fillCircle(0, 0, 7);
+      this.art.projectile(gfx, false, 0x44ddcc);
       this.projectiles.push({
         gfx, x: e.x, y: e.y,
         vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
@@ -1061,7 +1002,7 @@ export class GameScene extends Phaser.Scene {
       const pSpeed = p.friendly ? 1 : speedMul;
       p.x += p.vx * dt * pSpeed;
       p.y += p.vy * dt * pSpeed;
-      p.gfx.setPosition(p.x, p.y);
+      p.gfx.setPosition(p.x, p.y).setRotation(Math.atan2(p.vy, p.vx));
 
       if (p.friendly) {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
@@ -1210,10 +1151,8 @@ export class GameScene extends Phaser.Scene {
     }
     p.friendly = true;
     p.gfx.clear();
-    p.gfx.fillStyle(0x44ffaa);
-    p.gfx.fillCircle(0, 0, 4);
-    p.gfx.fillStyle(0x44ffaa, 0.3);
-    p.gfx.fillCircle(0, 0, 7);
+    this.art.projectile(p.gfx, true);
+    this.art.burst(p.x, p.y, true, 32);
   }
 
   private lineCircle(x1: number, y1: number, x2: number, y2: number, cx: number, cy: number, r: number): boolean {
@@ -1545,18 +1484,10 @@ export class GameScene extends Phaser.Scene {
       default: x = -20; y = Phaser.Math.Between(100, h - 100) + yOffset; vx = speed; vy = (Math.random() - 0.5) * 20; break;
     }
 
-    const colors: Record<string, number> = {
-      duration: 0x44ff44, width: 0x4488ff,
-    };
-
     const gfx = this.add.graphics().setDepth(6);
-    const color = colors[kind];
-    gfx.fillStyle(color, 0.15); gfx.fillCircle(0, 0, 22);
-    gfx.fillStyle(color, 0.4); gfx.fillCircle(0, 0, 14);
-    gfx.fillStyle(color, 0.9); gfx.fillCircle(0, 0, 8);
-    gfx.lineStyle(1.5, color, 0.6); gfx.strokeCircle(0, 0, 18);
-
-    const orb: Orb = { gfx, x, y, vx, vy, kind, size: 18, age: 0, paired, partner: null };
+    gfx.setPosition(x, y);
+    this.art.pickup(gfx, kind, 34 * PICKUP_SCALE);
+    const orb: Orb = { gfx, x, y, vx, vy, kind, size: 18 * PICKUP_SCALE, age: 0, paired, partner: null };
     this.orbs.push(orb);
     return orb;
   }
@@ -1631,7 +1562,8 @@ export class GameScene extends Phaser.Scene {
 
     const gfx = this.add.graphics().setDepth(6);
     this.drawItemBoxGraphic(gfx);
-    const label = this.add.text(0, 0, '?', {
+    gfx.setPosition(x, y);
+    const label = this.add.text(0, 0, '', {
       fontSize: '22px', fontFamily: '"Segoe UI", system-ui, sans-serif',
       fontStyle: 'bold', color: '#ffffff',
     }).setOrigin(0.5).setDepth(6);
@@ -1639,8 +1571,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private drawItemBoxGraphic(gfx: Phaser.GameObjects.Graphics) {
-    gfx.fillStyle(0xffffff, 0.06); gfx.fillCircle(0, 0, 24);
-    gfx.lineStyle(2, 0xffffff, 0.6); gfx.strokeCircle(0, 0, 20);
+    this.art.pickup(gfx, 'itemOrb', 42 * PICKUP_SCALE);
   }
 
   private updateItemBox(delta: number) {
@@ -2168,6 +2099,8 @@ export class GameScene extends Phaser.Scene {
   /* ===== EFFECTS ===== */
 
   private spawnExplosion(x: number, y: number, color: number) {
+    this.art.view?.shock(x, y, color, 142);
+    this.art.burst(x, y, color === 0x44aaff || color === 0x44ffff);
     const emitter = this.add.particles(x, y, 'particle', {
       speed: { min: 60, max: 200 },
       lifespan: 400,
@@ -2181,6 +2114,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private coreHitEffect() {
+    this.art.view?.shock(this.cx, this.cy, 0xff4a41, 248);
     this.audio.playCoreHit();
     this.cameras.main.shake(120, 0.006);
     this.cameras.main.flash(80, 180, 30, 30);
@@ -2201,195 +2135,44 @@ export class GameScene extends Phaser.Scene {
 
   /* ===== PLANET ===== */
 
+  // Preview the live shield length at the pointer without changing click or collision behavior.
+  private drawAim() {
+    const p = this.input.activePointer;
+    const g = this.bgGfx.clear();
+    if (this.isMobile || this.state === 'paused' || this.state === 'gameOver' || !this.input.manager.isOver ||
+      (this.practicePanel && this.isInPracticePanel(p.x,p.y)) || this.menuBtn?.getBounds().contains(p.x,p.y)) return;
+    const angle = Math.atan2(p.y-this.cy,p.x-this.cx) + Math.PI/2;
+    const dx = Math.cos(angle)*this.getFieldLen()/2;
+    const dy = Math.sin(angle)*this.getFieldLen()/2;
+    const color = this.pendingStarBomb ? 0xffc151 : 0x80faff;
+    g.lineStyle(1,color,.42).lineBetween(p.x-dx,p.y-dy,p.x+dx,p.y+dy);
+    g.lineStyle(2,color,.84);
+    for (const s of [-1,1]) {
+      const x = p.x+s*dx, y = p.y+s*dy;
+      g.lineBetween(x-dy*.075,y+dx*.075,x+dy*.075,y-dx*.075);
+    }
+    g.strokeCircle(p.x,p.y,4);
+  }
+
   private drawPlanet() {
     const g = this.planetGfx;
     g.clear();
-    const cx = this.cx, cy = this.cy;
-    const R = PLANET_R;
-    const ang = this.planetAngle;
-    const tilt = 0.34;
-
-    // ===== Atmospheric halo (soft outward glow) =====
-    g.fillStyle(0x2a4a88, 0.04); g.fillCircle(cx, cy, R + 44);
-    g.fillStyle(0x3d6dbf, 0.06); g.fillCircle(cx, cy, R + 28);
-    g.fillStyle(0x5a8ed8, 0.10); g.fillCircle(cx, cy, R + 14);
-    g.fillStyle(0x7fb0ee, 0.18); g.fillCircle(cx, cy, R + 5);
-
-    // ===== Ring system: BACK half (behind the planet sphere) =====
-    this.drawRingSystem(g, cx, cy, R, ang, tilt, 'back');
-
-    // ===== Planet body: layered sphere with limb shading =====
-    g.fillStyle(0x081533, 1);         g.fillCircle(cx, cy, R);
-    g.fillStyle(0x13306e, 1);         g.fillCircle(cx - 2, cy - 3, R - 1);
-    g.fillStyle(0x2553a8, 1);         g.fillCircle(cx - 4, cy - 5, R - 4);
-    g.fillStyle(0x3b74d0, 0.85);      g.fillCircle(cx - 7, cy - 8, R - 9);
-
-    // Rotating continents
-    this.drawContinents(g, cx, cy, R, ang);
-
-    // Drifting clouds (faster than surface, slight offset)
-    this.drawClouds(g, cx, cy, R, ang * 1.35 + 0.7);
-
-    // Polar caps
-    g.fillStyle(0xdfe9ff, 0.45); g.fillEllipse(cx - 3, cy - R + 5, R * 0.95, 6);
-    g.fillStyle(0xdfe9ff, 0.28); g.fillEllipse(cx - 2, cy + R - 5, R * 0.8, 5);
-
-    // Sun-lit highlight (upper-left)
-    g.fillStyle(0x9ec9ff, 0.22); g.fillCircle(cx - 11, cy - 12, R * 0.55);
-    g.fillStyle(0xd6e4ff, 0.18); g.fillCircle(cx - 15, cy - 15, R * 0.28);
-
-    // Terminator / night-side shading (lower-right crescent)
-    g.fillStyle(0x000010, 0.30); g.fillCircle(cx + 7, cy + 6, R - 2);
-    g.fillStyle(0x000008, 0.25); g.fillCircle(cx + 11, cy + 9, R - 5);
-
-    // Edge limb darkening + subtle atmosphere rim
-    g.lineStyle(1.5, 0x03081a, 0.85); g.strokeCircle(cx, cy, R);
-    g.lineStyle(1,   0x88b8ff, 0.30); g.strokeCircle(cx, cy, R - 1);
-
-    // HP status ring
-    const hpRatio = this.coreHP / this.maxHP;
-    const hpColor = hpRatio > 0.6 ? 0x44ff88 : hpRatio > 0.3 ? 0xffaa44 : 0xff4466;
-    g.lineStyle(2, hpColor, 0.35); g.strokeCircle(cx, cy, R + 3);
-
-    // Star Shield dome
+    this.planetSprite.setPosition(this.cx, this.cy);
+    if (!this.art.view) {
+      const ratio = this.coreHP / this.maxHP;
+      const color = ratio > 0.6 ? 0x44ff88 : ratio > 0.3 ? 0xffaa44 : 0xff4466;
+      g.lineStyle(2, color, 0.45);
+      g.strokeCircle(this.cx, this.cy, PLANET_R + 3);
+    }
     if (this.starShieldTimer > 0) {
-      const pulseAlpha = 0.2 + Math.sin(this.gameTime * 0.005) * 0.1;
-      g.fillStyle(0xffcc44, pulseAlpha); g.fillCircle(cx, cy, R + 16);
-      g.lineStyle(2, 0xffcc44, 0.5);    g.strokeCircle(cx, cy, R + 16);
-
-      const ratio = this.starShieldTimer / 8000;
-      g.lineStyle(3, 0xffcc44, 0.7);
+      g.fillStyle(0xffcc44, 0.10 + Math.sin(this.gameTime * 0.005) * 0.04);
+      g.fillCircle(this.cx, this.cy, PLANET_R + 16);
+      g.lineStyle(2, 0xffcc44, 0.6);
+      g.strokeCircle(this.cx, this.cy, PLANET_R + 16);
+      g.lineStyle(3, 0xffcc44, 0.8);
       g.beginPath();
-      g.arc(cx, cy, R + 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio, false);
+      g.arc(this.cx, this.cy, PLANET_R + 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * this.starShieldTimer / 8000, false);
       g.strokePath();
-    }
-
-    // ===== Ring system: FRONT half (passes over the planet) =====
-    this.drawRingSystem(g, cx, cy, R, ang, tilt, 'front');
-  }
-
-  private drawContinents(g: Phaser.GameObjects.Graphics, cx: number, cy: number, R: number, ang: number) {
-    // [longitude, latitude, size, variantIdx]
-    const continents: [number, number, number, number][] = [
-      [0.0, -0.30, 11, 0],
-      [0.8,  0.20,  9, 1],
-      [1.6, -0.10, 10, 0],
-      [2.5,  0.45,  7, 1],
-      [3.3, -0.40, 12, 0],
-      [4.2,  0.10,  8, 1],
-      [5.1,  0.35,  9, 0],
-      [5.8, -0.25,  7, 1],
-    ];
-    const base = [0x2f6b3f, 0x3a7a4a];
-    const hi   = [0x5a9a6a, 0x6aaa7a];
-    for (const [lon, lat, size, v] of continents) {
-      const phi = lon + ang;
-      const cosP = Math.cos(phi);
-      if (cosP <= 0.02) continue;
-      const sinP = Math.sin(phi);
-      const cosLat = Math.cos(lat);
-      const px = cx + R * sinP * cosLat;
-      const py = cy + R * Math.sin(lat);
-      const sz = size * cosP;
-      const alpha = 0.6 * cosP;
-      g.fillStyle(base[v], alpha);
-      g.fillCircle(px, py, sz);
-      g.fillStyle(hi[v], alpha * 0.55);
-      g.fillCircle(px - sz * 0.25, py - sz * 0.25, sz * 0.5);
-    }
-  }
-
-  private drawClouds(g: Phaser.GameObjects.Graphics, cx: number, cy: number, R: number, ang: number) {
-    const clouds: [number, number, number][] = [
-      [0.5,  0.05, 15],
-      [1.9, -0.35, 11],
-      [3.1,  0.30, 13],
-      [4.3, -0.15, 10],
-      [5.5,  0.25, 12],
-    ];
-    for (const [lon, lat, size] of clouds) {
-      const phi = lon + ang;
-      const cosP = Math.cos(phi);
-      if (cosP <= 0.08) continue;
-      const sinP = Math.sin(phi);
-      const px = cx + R * sinP * Math.cos(lat);
-      const py = cy + R * Math.sin(lat);
-      const a = 0.2 * cosP;
-      g.fillStyle(0xffffff, a);
-      g.fillEllipse(px, py, size * cosP, size * 0.45 * cosP);
-      g.fillStyle(0xffffff, a * 0.6);
-      g.fillEllipse(px + size * 0.2, py + size * 0.1, size * 0.55 * cosP, size * 0.28 * cosP);
-    }
-  }
-
-  private drawRingSystem(
-    g: Phaser.GameObjects.Graphics,
-    cx: number, cy: number, R: number,
-    ang: number, tilt: number,
-    side: 'back' | 'front',
-  ) {
-    // Fixed, physically-consistent tilt. Rings are composed of concentric bands with a
-    // Cassini-style dark gap. Bands are drawn as arc halves; the back half is broken
-    // around the silhouette of the planet so the rings appear to pass behind it.
-    const bands: { r: number; w: number; color: number; alpha: number }[] = [
-      { r: R * 1.55, w: 4,  color: 0x4d6a94, alpha: 0.20 },
-      { r: R * 1.78, w: 9,  color: 0x95b5d8, alpha: 0.34 },
-      { r: R * 2.02, w: 2,  color: 0x1a2540, alpha: 0.28 }, // Cassini gap
-      { r: R * 2.25, w: 11, color: 0xb8d2ef, alpha: 0.38 },
-      { r: R * 2.58, w: 6,  color: 0x9cbbe0, alpha: 0.24 },
-      { r: R * 2.95, w: 3,  color: 0x6b89b8, alpha: 0.14 },
-    ];
-
-    const [a0, a1] = side === 'back' ? [Math.PI, Math.PI * 2] : [0, Math.PI];
-    const steps = 56;
-
-    for (const b of bands) {
-      const rx = b.r;
-      const ry = b.r * tilt;
-      g.lineStyle(b.w, b.color, b.alpha);
-      let drawing = false;
-      for (let i = 0; i <= steps; i++) {
-        const t = a0 + (a1 - a0) * (i / steps);
-        const x = cx + rx * Math.cos(t);
-        const y = cy + ry * Math.sin(t);
-        // Back half: skip segments occluded by the planet sphere
-        if (side === 'back') {
-          const dx = x - cx, dy = y - cy;
-          if (dx * dx + dy * dy < (R + 0.5) * (R + 0.5)) {
-            if (drawing) { g.strokePath(); drawing = false; }
-            continue;
-          }
-        }
-        if (!drawing) { g.beginPath(); g.moveTo(x, y); drawing = true; }
-        else g.lineTo(x, y);
-      }
-      if (drawing) g.strokePath();
-    }
-
-    // Orbiting debris particles — gives the rings visible motion
-    const N = 34;
-    for (let i = 0; i < N; i++) {
-      const bandIdx = i % bands.length;
-      if (bandIdx === 2) continue; // skip the dark gap
-      const band = bands[bandIdx];
-      const baseAng = (i * 0.618034) * Math.PI * 2; // golden-angle spread
-      const speedFactor = 2.2 - (band.r / R - 1.5) * 0.45; // inner particles orbit faster (Kepler)
-      const theta = baseAng + ang * speedFactor;
-      const jitter = ((i * 53) % 7) - 3;
-      const r = band.r + jitter;
-      const x = cx + r * Math.cos(theta);
-      const y = cy + r * tilt * Math.sin(theta);
-      const isFront = Math.sin(theta) > 0;
-      if ((side === 'front') !== isFront) continue;
-      // Occlusion check for back particles
-      if (side === 'back') {
-        const dx = x - cx, dy = y - cy;
-        if (dx * dx + dy * dy < R * R) continue;
-      }
-      const sz = 0.9 + (i % 3) * 0.35;
-      const br = side === 'front' ? 0.75 : 0.45;
-      g.fillStyle(0xeaf2ff, br);
-      g.fillCircle(x, y, sz);
     }
   }
 
@@ -2408,26 +2191,47 @@ export class GameScene extends Phaser.Scene {
     this.bestText = this.add.text(0, 12, '', { ...style, color: '#556677', fontSize: this.isMobile ? '10px' : '12px' }).setDepth(95);
     this.streakText = this.add.text(0, 12, '', { ...style, color: '#ff8844', fontSize: this.isMobile ? '11px' : '13px' }).setDepth(95);
 
-    if (this.isMobile) {
-      this.nameText.setVisible(false);
-      this.bestText.setVisible(false);
+    if (this.art.view) {
+      for (const t of [this.waveText,this.scoreText,this.hpText,this.nameText,this.bestText,this.streakText]) {
+        t.setResolution(2).setFontStyle('bold').setLetterSpacing(1).setColor('#e2f4ff');
+      }
+      this.waveText.setColor('#75eaff');
+      this.bestText.setColor('#88afcb');
+      this.streakText.setColor('#ffaf71');
+    }
+    if (this.isMobile || this.art.view) {
+      this.nameText.setVisible(!this.isMobile);
+      this.bestText.setVisible(!this.isMobile);
 
-      this.menuBtn = this.add.text(0, 0, '☰', {
+      this.menuBtn = this.add.text(0, 0, this.art.view ? 'Ⅱ' : '☰', {
         fontSize: '26px', fontFamily: '"Segoe UI", system-ui, sans-serif', color: '#8899aa',
         padding: { x: 6, y: 4 },
       }).setOrigin(1, 0.5).setDepth(95).setInteractive();
+      if (this.art.view) this.menuBtn.setFontSize(21).setPadding(12,7).setFontStyle('bold').setColor('#84edff').setResolution(2);
       this.menuBtn.on('pointerdown', () => {
         this.audio.playClick();
         this.togglePause();
       });
     }
 
-    this.scale.on('resize', () => this.repositionHUD());
+    this.scale.on('resize', this.repositionHUD, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.repositionHUD, this));
     this.repositionHUD();
   }
 
   private repositionHUD() {
     const w = this.scale.width;
+    if (this.art.view) {
+      const small = this.isMobile || w < 800;
+      this.waveText.setPosition(small ? 12 : 30, 9).setFontSize(small ? 12 : 15);
+      this.scoreText.setPosition(small ? 12 : 30, 29).setFontSize(small ? 11 : 14);
+      this.streakText.setPosition(small ? 12 : 175, small ? 49 : 10);
+      this.hpText.setPosition(w/2,9).setOrigin(.5,0).setFontSize(small ? 12 : 14);
+      this.nameText.setVisible(!small).setPosition(w-78,9).setOrigin(1,0);
+      this.bestText.setVisible(!small).setPosition(w-78,29).setOrigin(1,0);
+      this.menuBtn?.setPosition(w-12,26);
+      return;
+    }
     if (this.isMobile) {
       this.waveText.setPosition(10, 8);
       this.hpText.setPosition(w / 2, 8).setOrigin(0.5, 0);
@@ -2484,8 +2288,21 @@ export class GameScene extends Phaser.Scene {
     this.hudGfx.fillStyle(hpColor, 0.8);
     this.hudGfx.fillRoundedRect(barX, barY, barW * hpRatio, barH, 3);
 
+    if (this.art.view) {
+      const g = this.hudGfx;
+      this.streakText.setVisible(this.perfectStreak > 0);
+      g.fillStyle(0x030b17,.87);
+      for (let i=1;i<10;i++) g.fillRect(barX+i*15-1,barY,2,6);
+      g.lineStyle(1,0x78e8ff,.3).strokeRoundedRect(this.scale.width-53,9,39,35,6);
+      if (this.scale.width>=800 && !this.isMobile) {
+        g.fillStyle(0x62edff).fillRect(16,11,3,15);
+        g.fillStyle(0x4b738a).fillRect(16,29,3,14);
+      }
+    }
+
     // Active upgrade indicators
     let indicatorX = this.scale.width / 2 + 100;
+    if (this.art.view && this.scale.width<400) indicatorX = this.scale.width / 2 + 44;
     if (this.durStacks > 0) {
       this.hudGfx.fillStyle(0x44ff44, 0.6);
       this.hudGfx.fillCircle(indicatorX, 20, 6);
@@ -2524,8 +2341,13 @@ export class GameScene extends Phaser.Scene {
     const slotMidY = baseY + slotH / 2;
 
     // Slot outlines
-    this.hudGfx.lineStyle(1.5, 0x334455, 0.5);
+    if (this.art.view) {
+      this.hudGfx.lineStyle(1, 0x80eafa, .69);
+      this.hudGfx.fillStyle(0x081725,.72).fillRoundedRect(baseX,baseY,slotW,slotH,5);
+      this.hudGfx.fillRoundedRect(s2x,baseY,slotW,slotH,5);
+    } else this.hudGfx.lineStyle(1.5, 0x334455, 0.5);
     this.hudGfx.strokeRoundedRect(baseX, baseY, slotW, slotH, 5);
+    if (this.art.view) this.hudGfx.lineStyle(1, 0x6d90a9, .46);
     this.hudGfx.strokeRoundedRect(s2x, baseY, slotW, slotH, 5);
 
     // Slot 1 (ready)
@@ -2571,6 +2393,14 @@ export class GameScene extends Phaser.Scene {
       this.hudGfx.fillRoundedRect(slotX + 2, baseY + 2, slotW - 4, slotH - 4, 4);
     }
 
+    for (let i = 0; i < 2; i++) {
+      const rolling = this.rouletteSlots[i];
+      const item = rolling.active ? allItems[rolling.displayIdx] : this.itemQueue[i].item;
+      const icon = this.queueIcons[i];
+      icon.setPosition(baseX + i * (slotW + gap) + slotW / 2, slotMidY).setVisible(!!item);
+      if (item) icon.setTexture(this.art.skin.objects, item).setDisplaySize(29, 29).setAlpha(i === 0 ? 1 : 0.7);
+    }
+
     // Star bomb pending indicator
     if (this.pendingStarBomb) {
       this.hudGfx.lineStyle(2, 0xffdd44, 0.5 + Math.sin(this.gameTime * 0.008) * 0.3);
@@ -2580,10 +2410,22 @@ export class GameScene extends Phaser.Scene {
 
   /* ===== PAUSE ===== */
 
+  private layoutOverlays() {
+    const scale = Math.min(1,(this.scale.width-12)/400,(this.scale.height-12)/340);
+    for (const panel of [this.pauseContainer,this.quitConfirmContainer]) {
+      const bg = panel.getAt(0) as Phaser.GameObjects.Rectangle;
+      panel.setScale(scale).setPosition(this.cx-bg.x*scale, this.cy-bg.y*scale);
+      bg.setSize(this.scale.width/scale,this.scale.height/scale);
+      bg.input!.hitArea.setSize(bg.width,bg.height);
+    }
+    this.lbContainer.setPosition(this.cx,this.cy);
+  }
+
   private createPauseOverlay() {
     this.pauseContainer = this.add.container(0, 0).setDepth(100).setVisible(false);
     const bg = this.add.rectangle(this.cx, this.cy, this.scale.width * 2, this.scale.height * 2, 0x000000, 1)
       .setInteractive();
+    if (this.art.view) bg.setFillStyle(0x020715,.71);
     bg.on('pointerdown', () => { this.audio.playClick(); this.togglePause(); });
 
     const panelW = 380;
@@ -2922,8 +2764,8 @@ export class GameScene extends Phaser.Scene {
   private repositionPracticePanel() {
     if (!this.practicePanel) return;
     const panelW = 160;
-    const panelX = this.scale.width - 220 - panelW - 8;
-    const panelY = 5;
+    const panelX = this.scale.width - panelW - (this.art.view ? 14 : 228);
+    const panelY = this.art.view ? 60 : 5;
     this.practicePanel.setPosition(panelX, panelY);
     this.updatePracticePanelBounds();
   }

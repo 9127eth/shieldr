@@ -1,0 +1,58 @@
+{
+  "id": "atomic-hd",
+  "label": "Atomic Arcade · High fidelity",
+  "requestedModel": "gpt-image-2.5-sunburst",
+  "objects": [
+    "drone",
+    "rocket",
+    "shooter",
+    "splitter",
+    "miniDrone",
+    "phaser",
+    "shieldBreaker",
+    "carrier",
+    "siege",
+    "planet",
+    "shield",
+    "emitter",
+    "gravityField",
+    "timeBender",
+    "healthSurge",
+    "starBomb",
+    "timeFreeze",
+    "starShield",
+    "cardinalRift",
+    "itemOrb",
+    "duration",
+    "width"
+  ],
+  "effects": {
+    "frameWidth": 256,
+    "frameHeight": 256,
+    "explosion": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "impact": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "engine": [
+      8,
+      9,
+      10,
+      11
+    ],
+    "projectile": [
+      12,
+      13,
+      14,
+      15
+    ]
+  },
+  "notes": "Static hulls share a named atlas; animation sheets provide engine, projectile, impact and explosion frames. Physics dimensions are owned by GameScene, independent of textures."
+}

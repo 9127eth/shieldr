@@ -1,8 +1,12 @@
 import Phaser from 'phaser';
 import { StorageManager, type RunStats } from '../storage';
 import { AudioManager } from '../audio';
+import { OrbitalArt } from '../art/OrbitalArt';
+import { menuLayout } from '../art/orbital/layout';
+import { orbitalButton } from '../art/orbital/MenuArt';
 
 export class GameOverScene extends Phaser.Scene {
+  private art!: OrbitalArt;
   private cx = 0;
   private cy = 0;
   private score = 0;
@@ -28,6 +32,7 @@ export class GameOverScene extends Phaser.Scene {
   create() {
     this.cx = this.scale.width / 2;
     this.cy = this.scale.height / 2;
+    this.art = new OrbitalArt(this);
 
     const audio = AudioManager.getInstance();
     audio.playGameOver();
@@ -40,16 +45,21 @@ export class GameOverScene extends Phaser.Scene {
       }
     }
 
-    this.gfx = this.add.graphics();
-    this.createShatterParticles();
-
-    this.add.rectangle(this.cx, this.cy, this.scale.width, this.scale.height, 0x000000, 0.6).setDepth(0);
-
     const m = !this.sys.game.device.os.desktop;
     const hasStats = !!this.runStats;
     const bestScore = StorageManager.getPersonalBest(StorageManager.getGuardianName());
     const playerTitle = StorageManager.getPlayerTitle(StorageManager.getGuardianName());
     const isNewBest = this.score >= bestScore && this.score > 0 && this.mode === 'competitive';
+
+    if (this.art.view) {
+      this.orbitalResults(audio, bestScore, playerTitle, isNewBest);
+      return;
+    }
+    this.art.burst(this.cx, this.cy, false, 180);
+    this.gfx = this.add.graphics();
+    this.createShatterParticles();
+
+    this.add.rectangle(this.cx, this.cy, this.scale.width, this.scale.height, 0x000000, 0.6).setDepth(0);
 
     // -- Title --
     // On mobile, pre-estimate total content height so we can vertically center it.
@@ -181,7 +191,55 @@ export class GameOverScene extends Phaser.Scene {
     }, m);
   }
 
+  private orbitalResults(audio: AudioManager, best: number, rank: string, record: boolean) {
+    const card = this.add.container(0,0).setDepth(10);
+    const text = (x: number, y: number, label: string, size: number, color: string, align = 0) => {
+      const line = this.add.text(x,y,label,{
+        fontFamily: 'system-ui, sans-serif', fontSize: size, color, fontStyle: 'bold',
+      }).setResolution(2).setOrigin(align,.5);
+      card.add(line);
+      return line;
+    };
+    text(-171,-235,'PLANET LOST',40,'#ff8568').setLetterSpacing(3);
+    text(-171,-183,'WAVE '+this.wave,14,'#86efff').setLetterSpacing(2);
+    text(172,-183,record ? 'NEW PERSONAL BEST' : 'BEST  '+best,13,record ? '#ffd27e' : '#adcadf',1);
+    text(-173,-138,this.score.toLocaleString(),53,'#ffffff');
+    text(172,-127,'POINTS',13,'#b3d0de',1).setLetterSpacing(2);
+    const stats = this.runStats;
+    if (stats) {
+      const lines = [
+        ['Shields placed', stats.totalShieldsPlaced], ['Best multi-kill', stats.bestMultiKill],
+        ['Perfect streak', stats.longestPerfectStreak], ['Close calls', stats.closeCalls],
+        ['Items used', stats.itemsUsed], ['Favorite sector', stats.favoriteSector.replace(' Guardian','')],
+      ];
+      if (rank) lines.push(['Rank', rank]);
+      lines.forEach(([label,value],i) => {
+        text(-171,-72+i*26,String(label),14,'#bad6e8');
+        text(172,-72+i*26,String(value),14,'#f0fbff',1);
+      });
+    }
+    const divider = this.add.graphics().lineStyle(1,0x83d5ff,.45).lineBetween(-172,-98,172,-98);
+    const retry = orbitalButton(this,'TRY AGAIN',0,()=>{
+      audio.playClick();
+      this.scene.start('GameScene',{ mode: this.mode });
+    }).setName('retry').setY(158);
+    const menu = orbitalButton(this,'MAIN MENU',4,()=>{
+      audio.playClick();
+      this.scene.start('MenuScene');
+    }).setY(224);
+    card.add([divider,retry,menu]);
+    const arrange = () => {
+      const { x, y, scale } = menuLayout(this.scale.width,this.scale.height);
+      card.setPosition(x,y).setScale(scale);
+    };
+    arrange();
+    this.scale.on('resize',arrange);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN,()=>this.scale.off('resize',arrange));
+  }
+
   update(_time: number, delta: number) {
+    this.art.clock += delta;
+    if (this.art.view) return;
     this.gfx.clear();
     const dt = delta / 1000;
     for (const p of this.particles) {
