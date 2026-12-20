@@ -161,21 +161,26 @@ export class OrbitalView {
     if (menu || stage === 'GameOverScene') {
       for (let i = 0; i < 3; i++) {
         const ship = new THREE.Group();
-        this.surface('guardian', ship);
-        for (const side of [-1, 1]) {
-          const tail = this.glow(ship, shader.trailFragment);
-          tail.scale.set(3.8, 1, 1);
-          tail.position.set(-2.94, side * 0.297, 0);
-          const flare = this.glow(ship, shader.flareFragment);
-          flare.position.set(-1.05, side * 0.297, 0.09);
-          flare.scale.set(1.2, 1.2, 1);
-        }
+        this.guardian(ship);
         this.scene.add(ship);
         this.formation.push(ship);
       }
     }
     this.width = 0;
     this.px = this.py = this.lastTime = this.time.value = 0;
+  }
+
+  private guardian(ship: THREE.Group) {
+    const hull = this.surface('guardian', ship);
+    for (const side of [-1, 1]) {
+      const tail = this.glow(ship, shader.trailFragment);
+      tail.scale.set(3.8, 1, 1);
+      tail.position.set(-2.94, side * 0.297, 0);
+      const flare = this.glow(ship, shader.flareFragment);
+      flare.position.set(-1.05, side * 0.297, 0.09);
+      flare.scale.set(1.2, 1.2, 1);
+    }
+    return hull;
   }
 
   private starfield() {
@@ -213,6 +218,7 @@ export class OrbitalView {
   private createVisual(name: string): Visual {
     const root = new THREE.Group();
     this.scene.add(root);
+    if (name === 'guardian') return { root, hull: this.guardian(root) };
     if (name === 'shield') {
       const hull = this.surface('emitter', root);
       const right = hull.clone();
@@ -273,7 +279,10 @@ export class OrbitalView {
       beam.material.uniforms.opacity.value = alpha;
     } else {
       root.scale.setScalar(width * 0.5);
-      if (engines[name]) {
+      if (name === 'guardian') {
+        root.rotation.x = 0.48 + 0.22 * Math.sin(t * 3 + angle);
+        root.rotation.order = 'ZYX';
+      } else if (engines[name]) {
         hull.rotation.x = 0.37 * Math.sin(t * 2.6 + angle * 2);
         hull.rotation.y = -0.13;
         glow!.visible = thrust;

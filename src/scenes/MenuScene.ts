@@ -782,6 +782,8 @@ export class MenuScene extends Phaser.Scene {
       'All enemies and projectiles freeze in place for 2.5s. You can still place shields to destroy them.', y);
     y += item('Star Shield', '#ffcc44',
       'The planet becomes invulnerable for 8s. Enemies that reach the planet are destroyed but deal no damage. Golden dome visual with countdown ring.', y);
+    y += item('Fighter Jets', '#75daff',
+      'Three jets launch 120° apart and fly their own paths back to Earth. Each carries two homing missiles that prioritize enemies closest to Earth. Each missile deals one hit.', y);
     y += item('Cardinal Rift', '#ff44ff',
       'All enemies warp to the nearest cardinal direction (N/S/E/W). Consolidates scattered enemies into 4 predictable lanes.', y);
 

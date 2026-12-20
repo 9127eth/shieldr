@@ -82,7 +82,29 @@ interface ItemBox {
   age: number;
 }
 
-type ItemType = 'gravityField' | 'timeBender' | 'healthSurge' | 'starBomb' | 'timeFreeze' | 'starShield' | 'cardinalRift';
+const ITEMS = ['gravityField', 'timeBender', 'healthSurge', 'starBomb', 'timeFreeze', 'starShield', 'cardinalRift', 'fighterJets'] as const;
+type ItemType = typeof ITEMS[number];
+
+// Launch from the top, lower right and lower left of Earth. Each jet banks on its own pass.
+const FIGHTER_ROUTES = [
+  { heading: -Math.PI / 2, turn: 0.9, reach: 1, duration: 4200 },
+  { heading: Math.PI / 6, turn: -0.7, reach: 0.78, duration: 3800 },
+  { heading: 5 * Math.PI / 6, turn: 1.3, reach: 0.91, duration: 4500 },
+];
+
+interface Fighter {
+  gfx: Phaser.GameObjects.Graphics;
+  route: typeof FIGHTER_ROUTES[number];
+  born: number;
+  shots: number;
+  nextShot: number;
+}
+
+interface Missile {
+  gfx: Phaser.GameObjects.Graphics;
+  target: Enemy;
+  lifetime: number;
+}
 
 interface QueueSlot {
   item: ItemType | null;
@@ -119,6 +141,7 @@ const ITEM_COLORS: Record<ItemType, number> = {
   starBomb: 0xffdd44,
   timeFreeze: 0xaa44ff,
   starShield: 0xffcc44,
+  fighterJets: 0x75daff,
   cardinalRift: 0xff44ff,
 };
 
@@ -129,6 +152,7 @@ const ITEM_LABELS: Record<ItemType, string> = {
   starBomb: 'STAR BOMB',
   timeFreeze: 'TIME FREEZE',
   starShield: 'STAR SHIELD',
+  fighterJets: 'FIGHTER JETS',
   cardinalRift: 'CARDINAL RIFT',
 };
 
@@ -173,6 +197,8 @@ export class GameScene extends Phaser.Scene {
   private streakDurationBonus = 0;
 
   // Item queue
+  private fighters: Fighter[] = [];
+  private missiles: Missile[] = [];
   private itemQueue: QueueSlot[] = [{ item: null }, { item: null }];
   private pendingStarBomb = false;
   private rouletteSlots: {
@@ -255,6 +281,8 @@ export class GameScene extends Phaser.Scene {
     this.perfectStreak = 0;
     this.longestPerfectStreak = 0;
     this.streakDurationBonus = 0;
+    this.fighters = [];
+    this.missiles = [];
     this.itemQueue = [{ item: null }, { item: null }];
     this.pendingStarBomb = false;
     for (const rs of this.rouletteSlots) {
@@ -381,6 +409,7 @@ export class GameScene extends Phaser.Scene {
       if (this.waveTimer <= 0) this.startNextWave();
     }
 
+    this.updateFighters(delta);
     this.updateHUD();
     this.drawItemQueue();
   }
@@ -1656,7 +1685,7 @@ export class GameScene extends Phaser.Scene {
 
     rs.active = true;
     rs.timer = 2000;
-    rs.displayIdx = Math.floor(Math.random() * 7);
+    rs.displayIdx = Math.floor(Math.random() * ITEMS.length);
     rs.spinAccum = 0;
     rs.result = this.rollWeightedItem();
 
@@ -1773,8 +1802,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private rollWeightedItem(): ItemType {
-    const items: ItemType[] = ['gravityField', 'timeBender', 'healthSurge', 'starBomb', 'timeFreeze', 'starShield', 'cardinalRift'];
-    const weights: number[] = [10, 10, 10, 10, 10, 10, 10];
+    const weights: number[] = [10, 10, 10, 10, 10, 10, 10, 8];
     const hpRatio = this.coreHP / this.maxHP;
 
     // Weight adjustments based on game state
@@ -1810,15 +1838,14 @@ export class GameScene extends Phaser.Scene {
 
     const total = weights.reduce((a, b) => a + b, 0);
     let roll = Math.random() * total;
-    for (let i = 0; i < items.length; i++) {
+    for (let i = 0; i < ITEMS.length; i++) {
       roll -= weights[i];
-      if (roll <= 0) return items[i];
+      if (roll <= 0) return ITEMS[i];
     }
-    return items[items.length - 1];
+    return ITEMS[ITEMS.length - 1];
   }
 
   private updateRoulette(delta: number) {
-    const allItems: ItemType[] = ['gravityField', 'timeBender', 'healthSurge', 'starBomb', 'timeFreeze', 'starShield', 'cardinalRift'];
 
     for (let si = 0; si < 2; si++) {
       const rs = this.rouletteSlots[si];
@@ -1831,12 +1858,12 @@ export class GameScene extends Phaser.Scene {
       rs.spinAccum += delta;
       if (rs.spinAccum >= tickInterval) {
         rs.spinAccum -= tickInterval;
-        rs.displayIdx = (rs.displayIdx + 1) % allItems.length;
+        rs.displayIdx = (rs.displayIdx + 1) % ITEMS.length;
         this.audio.playRouletteSpinTick();
       }
 
       if (rs.text) {
-        const displayItem = rs.timer > 0 ? allItems[rs.displayIdx] : rs.result!;
+        const displayItem = rs.timer > 0 ? ITEMS[rs.displayIdx] : rs.result!;
         const label = ITEM_LABELS[displayItem];
         const color = ITEM_COLORS[displayItem];
         rs.text.setText(label);
@@ -1880,6 +1907,10 @@ export class GameScene extends Phaser.Scene {
     if (!slot.item) return;
 
     const item = slot.item;
+    if (item === 'fighterJets' && !this.fighterTarget()) {
+      this.showFloatingText(this.cx, this.cy - 90, 'NO TARGETS', '#75daff');
+      return;
+    }
     slot.item = null;
 
     // Clear the label text for slot 0
@@ -1909,11 +1940,124 @@ export class GameScene extends Phaser.Scene {
       case 'starBomb': this.activateStarBomb(); break;
       case 'timeFreeze': this.activateTimeFreeze(); break;
       case 'starShield': this.activateStarShield(); break;
+      case 'fighterJets': this.launchFighters(); break;
       case 'cardinalRift': this.activateCardinalRift(); break;
     }
   }
 
   /* ===== ITEM ACTIVATIONS ===== */
+
+  private fighterTarget() {
+    let closest: Enemy | undefined;
+    let best = Infinity;
+    for (const e of this.enemies) {
+      if (e.type === 'phaser' && !e.phaserVisible) continue;
+      // Reserve a hit per incoming missile, including on armored targets.
+      if (this.missiles.filter(m => m.target === e).length >= e.hitsRemaining) continue;
+      const distance = Math.hypot(e.x - this.cx, e.y - this.cy);
+      if (distance < best) {
+        closest = e;
+        best = distance;
+      }
+    }
+    return closest;
+  }
+
+  private launchFighters() {
+    this.audio.playZap();
+    for (const [index, route] of FIGHTER_ROUTES.entries()) {
+      const gfx = this.add.graphics().setDepth(6);
+      if (this.art.view) {
+        gfx.once('destroy', () => this.art.view?.remove(gfx));
+      } else {
+        for (const side of [-1, 1]) {
+          gfx.fillStyle(0x35caff, 0.6).fillTriangle(-35, side * 5, -10, side * 2, -10, side * 7);
+          gfx.fillStyle(0x559eda).fillTriangle(9, 0, -13, side * 14, -10, 0);
+        }
+        gfx.fillStyle(0xeeffff).fillTriangle(18, 0, -14, -6, -14, 6);
+        gfx.fillStyle(0x1262ad).fillEllipse(3, 0, 10, 4);
+      }
+      const jet = { gfx, route, born: this.gameTime, shots: 0, nextShot: 650 + index * 120 };
+      this.positionFighter(jet, 0);
+      this.art.burst(gfx.x, gfx.y, true, 36);
+      this.fighters.push(jet);
+    }
+  }
+
+  private positionFighter({ gfx, route }: Fighter, progress: number) {
+    const range = Math.min(240, Math.min(this.cx, this.cy) * 0.72) - PLANET_R;
+    const altitude = range * route.reach;
+    const arc = Math.PI * progress;
+    const radius = PLANET_R + altitude * Math.sin(arc);
+    // Ease into the turn so takeoff and landing are radial. Point the nose along the tangent.
+    const bearing = route.heading + route.turn * (1 - Math.cos(arc)) / 2;
+    const radialSpeed = altitude * Math.cos(arc);
+    const sidewaysSpeed = radius * route.turn * Math.sin(arc) / 2;
+    const facing = bearing + Math.atan2(sidewaysSpeed, radialSpeed);
+    const x = this.cx + radius * Math.cos(bearing);
+    const y = this.cy + radius * Math.sin(bearing);
+    const scale = Math.min(1, 0.45 + progress * 6, (1 - progress) * 8);
+    gfx.setPosition(x, y).setRotation(facing).setScale(scale);
+    this.art.view?.sync(gfx, 'guardian', x, y, facing, 36 * scale, 36 * scale, 1, true, false);
+  }
+
+  private updateFighters(delta: number) {
+    if (!this.fighters.length && !this.missiles.length) return;
+    for (const jet of this.fighters) {
+      const age = this.gameTime - jet.born;
+      const progress = age / jet.route.duration;
+      if (progress >= 1) {
+        jet.gfx.destroy();
+        continue;
+      }
+      this.positionFighter(jet, progress);
+
+      if (jet.shots >= 2 || age < jet.nextShot || age > 3150) continue;
+      const target = this.fighterTarget();
+      if (!target) continue;
+      const shot = this.add.graphics().setPosition(jet.gfx.x, jet.gfx.y).setDepth(7);
+      shot.fillStyle(0x46dfff, 0.65).fillTriangle(-36, 0, 0, -3, 0, 3);
+      shot.fillStyle(0xffffff).fillRoundedRect(-9, -1.8, 13, 3.6, 1.8);
+      this.missiles.push({ gfx: shot, target, lifetime: 2000 });
+      jet.shots++;
+      jet.nextShot = age + 1300;
+      this.audio.playZap();
+    }
+    this.fighters = this.fighters.filter(j => j.gfx.active);
+
+    for (let i = this.missiles.length - 1; i >= 0; i--) {
+      const missile = this.missiles[i];
+      const { gfx, target } = missile;
+      missile.lifetime -= delta;
+      if (!target.gfx.active || (target.type === 'phaser' && !target.phaserVisible)) {
+        const replacement = this.fighterTarget();
+        if (replacement) missile.target = replacement;
+        else missile.lifetime = 0;
+      }
+      const e = missile.target;
+      const dx = e.x - gfx.x, dy = e.y - gfx.y;
+      const distance = Math.hypot(dx, dy);
+      const step = delta * 0.85;
+      if (missile.lifetime > 0 && distance > step + e.size) {
+        gfx.setRotation(Math.atan2(dy, dx)).setPosition(gfx.x + step * dx / distance, gfx.y + step * dy / distance);
+        continue;
+      }
+      gfx.destroy();
+      this.missiles.splice(i, 1);
+      if (missile.lifetime <= 0) continue;
+      if (--e.hitsRemaining <= 0) {
+        if (e.type === 'carrier') this.audio.playBossDeath();
+        this.destroyEnemy(e, this.enemies.indexOf(e), false);
+      } else {
+        this.art.burst(e.x, e.y, true);
+        this.drawEnemyShape(e.gfx, e.type, e.size, 0.6);
+        if (e.type === 'carrier') {
+          e.carrierStaggerTimer = 2000;
+          this.audio.playBossStagger();
+        } else this.audio.playShieldBreak();
+      }
+    }
+  }
 
   private activateGravityField(x: number, y: number) {
     this.audio.playGravityField();
@@ -2377,7 +2521,6 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Roulette text positioning — always keep text aligned to its slot
-    const allItems: ItemType[] = ['gravityField', 'timeBender', 'healthSurge', 'starBomb', 'timeFreeze', 'starShield', 'cardinalRift'];
     for (let si = 0; si < 2; si++) {
       const rs = this.rouletteSlots[si];
 
@@ -2388,17 +2531,25 @@ export class GameScene extends Phaser.Scene {
 
       if (!rs.active) continue;
       const slotX = si === 0 ? baseX : s2x;
-      const flickColor = ITEM_COLORS[allItems[rs.displayIdx]];
+      const flickColor = ITEM_COLORS[ITEMS[rs.displayIdx]];
       this.hudGfx.fillStyle(flickColor, 0.5);
       this.hudGfx.fillRoundedRect(slotX + 2, baseY + 2, slotW - 4, slotH - 4, 4);
     }
 
     for (let i = 0; i < 2; i++) {
       const rolling = this.rouletteSlots[i];
-      const item = rolling.active ? allItems[rolling.displayIdx] : this.itemQueue[i].item;
+      const item = rolling.active ? ITEMS[rolling.displayIdx] : this.itemQueue[i].item;
       const icon = this.queueIcons[i];
       icon.setPosition(baseX + i * (slotW + gap) + slotW / 2, slotMidY).setVisible(!!item);
-      if (item) icon.setTexture(this.art.skin.objects, item).setDisplaySize(29, 29).setAlpha(i === 0 ? 1 : 0.7);
+      if (item === 'fighterJets') {
+        icon.setVisible(false);
+        for (const { heading } of FIGHTER_ROUTES) {
+          this.hudGfx.save().translateCanvas(icon.x, slotMidY + 1).rotateCanvas(heading);
+          this.hudGfx.fillStyle(0xeaffff).fillTriangle(16, 0, 5, -5, 5, 5);
+          this.hudGfx.fillStyle(0x38caff).fillTriangle(1, 0, 7, -2, 7, 2);
+          this.hudGfx.restore();
+        }
+      } else if (item) icon.setTexture(this.art.skin.objects, item).setDisplaySize(29, 29).setAlpha(i === 0 ? 1 : 0.7);
     }
 
     // Star bomb pending indicator
@@ -2804,6 +2955,10 @@ export class GameScene extends Phaser.Scene {
   /* ===== GAME OVER ===== */
 
   private triggerGameOver() {
+    for (const jet of this.fighters) jet.gfx.destroy();
+    for (const missile of this.missiles) missile.gfx.destroy();
+    this.fighters = [];
+    this.missiles = [];
     this.state = 'gameOver';
     for (const e of this.enemies) e.gfx.destroy();
     for (const ff of this.fields) ff.gfx.destroy();

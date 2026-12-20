@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { PLANET_R } from '../src/world';
 
 async function menu(page: Page) {
   await expect
@@ -258,4 +259,64 @@ test('keeps Classic playable when the optional renderer or fleet is unavailable'
       }),
     )
     .toBe(1);
+});
+
+test('fighter jets launch 120° apart, fly independently, retarget and return', async ({ page }, info) => {
+  await returningPlayer(page, info.project.metadata.skin);
+  await page.goto('/');
+  await menu(page);
+  if (info.project.metadata.skin === 'atomic-hd') {
+    await choose(page, 'ORBITAL 3D');
+    await expect(page.locator('#orbital-view')).toBeVisible({ timeout: 15000 });
+  }
+  await choose(page, 0);
+  await gameReady(page);
+  const result = await page.evaluate(async () => {
+    const { game } = await import(document.querySelector<HTMLScriptElement>('script[src*="/src/main.ts"]')!.src);
+    const s = game.scene.getScene('GameScene');
+    s.enemies.forEach((e: any) => e.gfx.destroy());
+    s.enemies = [];
+    for (let i = 0; i < 8; i++) s.spawnEnemyAt('drone', s.cx + 440 + i * 20, s.cy + (i % 2 ? 100 : -100), 0);
+    s.itemQueue[0].item = 'fighterJets';
+    s.useItem(0, 0);
+    const jets = s.fighters.map((j: any) => j.gfx);
+    const positions = () => jets.map((g: any) => ({
+      radius: Math.hypot(g.x - s.cx, g.y - s.cy),
+      bearing: Math.atan2(g.y - s.cy, g.x - s.cx),
+      facing: g.rotation,
+    }));
+    const launch = positions();
+    const advance = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        s.gameTime += 16;
+        s.updateFighters(16);
+      }
+    };
+    advance(57);
+    const outbound = positions();
+    const locks = new Set(s.missiles.map((m: any) => m.target)).size;
+    const victim = s.missiles[0].target;
+    s.destroyEnemy(victim, s.enemies.indexOf(victim), false);
+    advance(1);
+    const retargeted = s.missiles.length === 3 && s.missiles.every((m: any) => m.target.gfx.active);
+    advance(145);
+    const ammo = s.fighters.map((j: any) => j.shots);
+    advance(45);
+    const airborne = s.fighters.length;
+    advance(40);
+    return { locks, retargeted, launch, outbound, airborne, ammo, left: s.enemies.length, missiles: s.missiles.length,
+      returned: jets.every((g: any) => !g.active && !s.art.view?.targets.has(g)) };
+  });
+  expect(result.launch).toHaveLength(3);
+  for (let i = 0; i < 3; i++) {
+    const start = result.launch[i];
+    expect(start.radius).toBeCloseTo(PLANET_R);
+    expect(start.facing).toBeCloseTo(start.bearing);
+    expect(Math.cos(start.bearing - result.launch[(i + 1) % 3].bearing)).toBeCloseTo(-0.5);
+    expect(result.outbound[i].radius).toBeGreaterThan(start.radius + 60);
+  }
+  // At least two jets bank in opposite directions instead of rotating as a triangle.
+  expect(result.outbound[0].bearing).toBeGreaterThan(result.launch[0].bearing);
+  expect(result.outbound[1].bearing).toBeLessThan(result.launch[1].bearing);
+  expect(result).toMatchObject({ locks: 3, retargeted: true, airborne: 2, ammo: [2, 2, 2], left: 1, missiles: 0, returned: true });
 });
